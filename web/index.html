@@ -1,0 +1,660 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+  <title>Ansnake LED Web</title>
+
+  <meta name="apple-mobile-web-app-capable" content="yes"/>
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+  <meta name="apple-mobile-web-app-title" content="Ansnake LED"/>
+
+  <style>
+    :root{
+      --maxw: 900px;
+      --pad: 16px;
+      --card-pad: 16px;
+      --radius: 12px;
+      --border: #ddd;
+
+      --label-w: 220px;
+
+      --topbar-h: 56px;
+      --bottombar-h: 72px;
+      --safe-top: env(safe-area-inset-top);
+      --safe-bottom: env(safe-area-inset-bottom);
+    }
+
+    *{ box-sizing: border-box; }
+    html, body { height: 100%; }
+    body{
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Arial;
+      padding: calc(var(--pad) + var(--topbar-h) + var(--safe-top)) var(--pad)
+               calc(var(--pad) + var(--bottombar-h) + var(--safe-bottom)) var(--pad);
+      max-width: var(--maxw);
+      margin: 0 auto;
+      -webkit-font-smoothing: antialiased;
+      background: #fff;
+    }
+
+    h2{ margin: 8px 0 12px 0; }
+
+    .card{
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: var(--card-pad);
+      margin-top: 16px;
+      background: #fff;
+    }
+
+    .row{
+      display:flex;
+      align-items:center;
+      gap:12px;
+      margin: 12px 0;
+    }
+
+    .label{
+      width: var(--label-w);
+      color:#333;
+      flex: 0 0 auto;
+    }
+
+    input[type="text"], input[type="number"]{
+      width: 260px;
+      padding: 8px 10px;
+      border: 1px solid #cfcfcf;
+      border-radius: 10px;
+    }
+
+    select{
+      padding: 8px 10px;
+      min-width: 320px;
+      border: 1px solid #cfcfcf;
+      border-radius: 10px;
+      background: #fff;
+    }
+
+    button{
+      padding: 10px 12px;
+      border: 1px solid #cfcfcf;
+      border-radius: 12px;
+      background: #f6f6f6;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button:active{ transform: translateY(1px); }
+
+    .hint{
+      color:#666;
+      font-size: 12px;
+      margin-left: var(--label-w);
+    }
+
+    .desc{
+      color:#444;
+      margin: 6px 0 0 0;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .mono{
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      word-break: break-word;
+    }
+
+    .tuple-row{
+      display:flex;
+      align-items:center;
+      gap:8px;
+      flex-wrap: wrap;
+    }
+
+    .tuple-row input{ width: 90px; }
+
+    .param-desc{
+      margin-top: 6px;
+      margin-left: var(--label-w);
+      color:#888;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+
+    #topBar{
+      position: fixed;
+      left: 0;
+      right: 0;
+      top: 0;
+      z-index: 999;
+      background: rgba(255,255,255,0.92);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border-bottom: 1px solid #e7e7e7;
+      padding-top: var(--safe-top);
+    }
+
+    .topbar-inner{
+      max-width: var(--maxw);
+      margin: 0 auto;
+      padding: 10px var(--pad);
+      height: var(--topbar-h);
+      display:flex;
+      align-items:center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .brand{
+      font-weight: 800;
+      font-size: 16px;
+      letter-spacing: .2px;
+    }
+
+    .power-wrap{
+      display:flex;
+      align-items:center;
+      gap: 10px;
+      user-select:none;
+    }
+
+    .pill{
+      display:flex;
+      align-items:center;
+      gap: 10px;
+      padding: 8px 10px;
+      border: 1px solid #dcdcdc;
+      border-radius: 999px;
+      background: #fff;
+    }
+
+    .pill .state{
+      font-weight: 800;
+      font-size: 12px;
+      min-width: 38px;
+      text-align: right;
+    }
+
+    /* ===== Sticky Bottom Apply Bar ===== */
+    #bottomBar{
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 999;
+      background: rgba(255,255,255,0.92);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border-top: 1px solid #e7e7e7;
+      padding-bottom: var(--safe-bottom);
+    }
+
+    .bottombar-inner{
+      max-width: var(--maxw);
+      margin: 0 auto;
+      padding: 10px var(--pad);
+      min-height: var(--bottombar-h);
+      display:flex;
+      align-items:center;
+      gap: 12px;
+    }
+
+    #applyBtnSticky{
+      flex: 1 1 auto;
+      padding: 14px 14px;
+      font-size: 16px;
+      background: #111;
+      color: #fff;
+      border: 1px solid #111;
+    }
+
+    #applyResultSticky{
+      flex: 1 1 auto;
+      font-size: 12px;
+      color: #666;
+      overflow:hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    @media (min-width: 641px){
+      #applyBtnSticky{
+        flex: 0 0 160px;
+        width: 160px;
+      }
+      #applyResultSticky{
+        white-space: normal;
+        overflow: visible;
+        text-overflow: clip;
+        line-height: 1.4;
+      }
+    }
+
+    @media (max-width: 640px){
+      :root{
+        --pad: 12px;
+        --card-pad: 12px;
+        --label-w: 0px;
+      }
+
+      h2{ margin-top: 6px; }
+
+      .row{
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+      }
+
+      .label{
+        width: auto;
+        font-size: 14px;
+      }
+
+      input[type="text"],
+      input[type="number"],
+      select,
+      button{
+        width: 100%;
+        min-width: 0;
+      }
+
+      .hint,
+      .param-desc{
+        margin-left: 0;
+      }
+
+      .tuple-row{
+        width: 100%;
+      }
+
+      .tuple-row input{
+        width: calc(33.33% - 6px);
+        min-width: 80px;
+        flex: 1 1 auto;
+      }
+
+      .bottombar-col{
+        flex-direction: column;
+        align-items: stretch;
+      }
+
+      #applyResultSticky{
+        margin-top: 6px;
+        font-size: 12px;
+        color: #666;
+        text-align: center;
+        white-space: normal;
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <!-- 顶部 sticky 电源条 -->
+  <div id="topBar">
+    <div class="topbar-inner">
+      <div class="brand">Ansnake LED Controller</div>
+      <div class="power-wrap">
+        <div class="pill">
+          <input id="powerSwitch" type="checkbox"/>
+          <span class="state" id="powerText">OFF</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2) 模式选择 -->
+  <div class="card">
+    <h3>模式</h3>
+    <div class="row">
+      <div class="label">选择模式</div>
+      <select id="modeSelect"></select>
+    </div>
+    <div id="modeDesc" class="desc"></div>
+  </div>
+
+  <!-- 3) 参数动态表单 -->
+  <div class="card">
+    <h3>参数</h3>
+    <div id="paramsArea"></div>
+  </div>
+
+  <div id="bottomSpacer" aria-hidden="true"></div>
+
+  <div id="bottomBar">
+    <div class="bottombar-inner bottombar-col">
+      <button id="applyBtnSticky">应用</button>
+      <div id="applyResultSticky" class="mono"></div>
+    </div>
+  </div>
+
+<script>
+  async function apiGet(url) {
+    const r = await fetch(url);
+    return await r.json();
+  }
+  async function apiPost(url, data) {
+    const r = await fetch(url, {
+      method:"POST",
+      headers:{ "Content-Type":"application/json" },
+      body: JSON.stringify(data)
+    });
+    return await r.json();
+  }
+
+  const powerSwitch = document.getElementById("powerSwitch");
+  const powerText = document.getElementById("powerText");
+  const modeSelect = document.getElementById("modeSelect");
+  const modeDesc = document.getElementById("modeDesc");
+  const paramsArea = document.getElementById("paramsArea");
+  const applyBtnSticky = document.getElementById("applyBtnSticky");
+  const applyResultSticky = document.getElementById("applyResultSticky");
+
+  let currentSchema = null;
+
+  function rgbToHex(r,g,b){
+    const toHex = (x)=> ("0" + Number(x).toString(16)).slice(-2);
+    return "#" + toHex(r) + toHex(g) + toHex(b);
+  }
+  function hexToRgb(hex){
+    const h = hex.replace("#","").trim();
+    const v = parseInt(h,16);
+    return [(v>>16)&255, (v>>8)&255, v&255];
+  }
+
+  // 渲染参数输入框
+  function renderParams(schema) {
+    paramsArea.innerHTML = "";
+    currentSchema = schema;
+
+    if (!schema || !schema.params || schema.params.length === 0) {
+      paramsArea.innerHTML = `<div class="hint">该模式无可调参数。</div>`;
+      return;
+    }
+
+    schema.params.forEach(p => {
+      // 行：label + controls
+      const row = document.createElement("div");
+      row.className = "row";
+
+      const lab = document.createElement("div");
+      lab.className = "label";
+      lab.textContent = p.name;
+
+      const controls = document.createElement("div");
+
+      // ---- 1) tuple 参数（含 color 特殊）----
+      if (p.input_type === "tuple" || p.is_tuple) {
+        const tupleLen = p.tuple_len || (Array.isArray(p.default) ? p.default.length : 2);
+        const defArr = Array.isArray(p.default) ? p.default :
+          (p.default && typeof p.default === "object" && p.default.length ? p.default : null);
+
+        // Color picker（RGB）
+        if (p.is_color && tupleLen === 3) {
+          const wrap = document.createElement("div");
+          wrap.className = "tuple-row";
+
+          const colorPicker = document.createElement("input");
+          colorPicker.type = "color";
+          colorPicker.dataset.paramName = p.name;
+          colorPicker.dataset.kind = "colorpicker";
+
+          let r0=255,g0=0,b0=0;
+          if (defArr && defArr.length === 3) {
+            r0 = Number(defArr[0]); g0 = Number(defArr[1]); b0 = Number(defArr[2]);
+          }
+          colorPicker.value = rgbToHex(r0,g0,b0);
+
+          // 同时给 3 个数字框（更精确）
+          const nums = [];
+          for (let i=0;i<3;i++){
+            const inp = document.createElement("input");
+            inp.type = "number";
+            inp.min = "0";
+            inp.max = "255";
+            inp.step = "1";
+            inp.dataset.paramName = p.name;
+            inp.dataset.kind = "tuple";
+            inp.dataset.index = String(i);
+            inp.value = String([r0,g0,b0][i]);
+            nums.push(inp);
+            wrap.appendChild(inp);
+          }
+
+          // picker 改变 → 同步数字框
+          colorPicker.addEventListener("input", ()=>{
+            const [r,g,b] = hexToRgb(colorPicker.value);
+            nums[0].value = r; nums[1].value = g; nums[2].value = b;
+          });
+          // 数字框改变 → 同步 picker
+          wrap.addEventListener("input", ()=>{
+            const r = nums[0].value || 0;
+            const g = nums[1].value || 0;
+            const b = nums[2].value || 0;
+            colorPicker.value = rgbToHex(r,g,b);
+          });
+
+          controls.appendChild(colorPicker);
+          controls.appendChild(wrap);
+        } else {
+          // 普通 tuple：横向 n 个输入框
+          const wrap = document.createElement("div");
+          wrap.className = "tuple-row";
+
+          for (let i=0;i<tupleLen;i++){
+            const inp = document.createElement("input");
+            inp.dataset.paramName = p.name;
+            inp.dataset.kind = "tuple";
+            inp.dataset.index = String(i);
+
+            // 元素类型提示：number/int/float
+            inp.type = (p.tuple_elem_kind === "int" || p.tuple_elem_kind === "float" || p.tuple_elem_kind === "number") ? "number" : "text";
+            if (inp.type === "number") inp.step = "any";
+
+            if (defArr && defArr.length > i) inp.value = String(defArr[i]);
+            wrap.appendChild(inp);
+          }
+          controls.appendChild(wrap);
+        }
+
+      } else {
+        // ---- 2) 非 tuple（checkbox/number/text）----
+        const input = document.createElement("input");
+        input.dataset.paramName = p.name;
+        input.dataset.kind = "scalar";
+
+        if (p.input_type === "checkbox") {
+          input.type = "checkbox";
+          input.checked = Boolean(p.default);
+        } else if (p.input_type === "number") {
+          input.type = "number";
+          input.step = "any";
+          if (p.default !== null && p.default !== undefined) input.value = p.default;
+        } else {
+          input.type = "text";
+          if (p.default !== null && p.default !== undefined) input.value = p.default;
+          else input.placeholder = p.required ? "(required)" : "";
+        }
+        controls.appendChild(input);
+      }
+
+      row.appendChild(lab);
+      row.appendChild(controls);
+      paramsArea.appendChild(row);
+
+      if (p.desc) {
+        const desc = document.createElement("div");
+        desc.className = "param-desc";
+        desc.textContent = p.desc;
+        paramsArea.appendChild(desc);
+      }
+    });
+  }
+
+  // 获取当前输入的 params
+  function collectParams() {
+    const params = {};
+    const inputs = paramsArea.querySelectorAll("input[data-param-name]");
+
+    // 先收集 tuple
+    const tupleBuckets = {}; // name -> { index: value }
+    inputs.forEach(inp => {
+      const name = inp.dataset.paramName;
+      const kind = inp.dataset.kind;
+
+      if (kind === "tuple") {
+        const idx = Number(inp.dataset.index);
+        if (!tupleBuckets[name]) tupleBuckets[name] = {};
+        tupleBuckets[name][idx] = inp.value;
+      } else if (kind === "colorpicker") {
+        // colorpicker 本身不直接上传（由数字框上传），可忽略
+      } else {
+        // scalar
+        if (inp.type === "checkbox") params[name] = inp.checked;
+        else params[name] = inp.value;
+      }
+    });
+
+    // 合并 tuple：按 index 排序生成数组
+    for (const name in tupleBuckets) {
+      const bucket = tupleBuckets[name];
+      const idxs = Object.keys(bucket).map(x=>Number(x)).sort((a,b)=>a-b);
+      params[name] = idxs.map(i => bucket[i]);
+    }
+
+    return params;
+  }
+
+  function applyParamsToForm(params){
+    if (!params || typeof params !== "object") return;
+
+    const scalarInputs = paramsArea.querySelectorAll('input[data-kind="scalar"][data-param-name]');
+    scalarInputs.forEach(inp => {
+      const name = inp.dataset.paramName;
+      if (!(name in params)) return;
+
+      const v = params[name];
+
+      if (inp.type === "checkbox") {
+        inp.checked = !!v;
+      } else {
+        inp.value = (v ?? "").toString();
+      }
+    });
+
+    for (const [name, v] of Object.entries(params)) {
+      if (!Array.isArray(v)) continue;
+
+      const tupleInputs = paramsArea.querySelectorAll(`input[data-kind="tuple"][data-param-name="${name}"]`);
+      tupleInputs.forEach(inp => {
+        const idx = Number(inp.dataset.index);
+        if (Number.isFinite(idx) && idx < v.length) {
+          inp.value = (v[idx] ?? "").toString();
+        }
+      });
+
+      const colorPicker = paramsArea.querySelector(`input[data-kind="colorpicker"][data-param-name="${name}"]`);
+      if (colorPicker && v.length >= 3) {
+        const r = Number(v[0] ?? 0);
+        const g = Number(v[1] ?? 0);
+        const b = Number(v[2] ?? 0);
+        colorPicker.value = rgbToHex(r, g, b);
+      }
+    }
+  }
+
+  async function loadModes() {
+    const data = await apiGet("/api/modes");
+    modeSelect.innerHTML = "";
+    data.modes.forEach(m => {
+      const opt = document.createElement("option");
+      opt.value = m.name;
+      opt.textContent = `${m.name}`;
+      opt.dataset.desc = m.desc || "";
+      modeSelect.appendChild(opt);
+    });
+
+    // 默认选第一个
+    if (modeSelect.options.length > 0) {
+      modeSelect.selectedIndex = 0;
+      await loadSchema(modeSelect.value);
+    }
+  }
+
+  async function loadSchema(modeName) {
+    const schema = await apiGet(`/api/modes/${modeName}`);
+    modeDesc.textContent = schema.desc ? schema.desc : "";
+    renderParams(schema);
+  }
+
+  async function setModeUI(modeName){
+    if (!modeName) return;
+
+    const has = Array.from(modeSelect.options).some(o => o.value === modeName);
+    if (!has) return;
+
+    if (modeSelect.value !== modeName) {
+      modeSelect.value = modeName;
+    }
+    await loadSchema(modeName);
+  }
+
+  async function loadStatus() {
+    const st = await apiGet("/api/status");
+
+    powerSwitch.checked = !!st.power;
+    powerText.textContent = st.power ? "ON" : "OFF";
+
+    await setModeUI(st.mode);
+    applyParamsToForm(st.params);
+
+    applyResultSticky.textContent =
+      `status: power=${st.power}, mode=${st.mode || "None"}, params=${JSON.stringify(st.params || {})}`;
+  }
+
+  powerSwitch.addEventListener("change", async () => {
+    const on = powerSwitch.checked;
+    powerText.textContent = on ? "ON" : "OFF";
+    const res = await apiPost("/api/power", { on });
+    applyResultSticky.textContent = JSON.stringify(res);
+  });
+
+  modeSelect.addEventListener("change", async () => {
+    const mode = modeSelect.value;
+    await loadSchema(mode);
+  });
+
+  async function applyCurrentMode(){
+    const mode = modeSelect.value;
+    const params = collectParams();
+    const res = await apiPost("/api/mode/apply", { mode, params });
+    applyResultSticky.textContent = JSON.stringify(res);
+    powerSwitch.checked = !!res.power;
+    powerText.textContent = res.power ? "ON" : "OFF";
+  }
+
+  applyBtnSticky.addEventListener("click", applyCurrentMode);
+
+  (async function boot() {
+    await loadModes();
+    await loadStatus();
+  })();
+
+  // ---- 动态测量 bottomBar 高度，给页面底部留空间（避免被遮住）----
+  (function bindBottomBarAutoPadding(){
+    const bottomInner = document.querySelector("#bottomBar .bottombar-inner");
+    const spacer = document.getElementById("bottomSpacer");
+    if (!bottomInner || !spacer) return;
+
+    const sync = () => {
+      const h = bottomInner.getBoundingClientRect().height || 0;
+      spacer.style.height = `calc(${h}px + env(safe-area-inset-bottom) + 12px)`;
+    };
+
+    sync();
+    new ResizeObserver(sync).observe(bottomInner);
+    window.addEventListener("resize", sync);
+  })();
+</script>
+</body>
+</html>
