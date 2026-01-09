@@ -2,7 +2,8 @@ from ansnake_controller import AnsnakeController, DeviceConfig
 
 cfg = DeviceConfig(
     port=None,
-    physical_led_count=60,
+    physical_led_count=90,
+    protocol_led_count=180,
 )
 
 ctrl = AnsnakeController(cfg)
