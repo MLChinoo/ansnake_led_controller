@@ -1762,7 +1762,7 @@ class AnsnakeController:
 
     def mode_screen_ambilight(
             self,
-            refresh_sec: float = 0.05,
+            refresh_sec: float = 0.005,
             monitor: int = 0,
             span_monitors: Tuple[int, ...] = (),
             source_monitor: int | None = None,
