@@ -17,6 +17,7 @@ class DeviceConfig:
     port: Optional[str] = None  # None = 自动扫描
     baudrate: int = 115200
     physical_led_count: int = None
+    # 注意：该设备固件要求固定长度帧（常见为 180 颗）。即使实际灯珠更少，也需要按该长度发送。
     protocol_led_count: int = 180
     timeout: float = 0.2
     write_timeout: float = 0.2
@@ -152,13 +153,55 @@ class AnsnakeController:
         self._write(b"Ada" + payload)
 
     # ---------- payload 构造 ----------
+    def _expand_colors_to_protocol(self, colors: List[RGB]) -> List[RGB]:
+        """
+        将“物理灯珠长度”的颜色列表扩展到“协议长度”。
+
+        设备侧常见情况：协议长度固定为 180，但实际灯珠可能是 60/90。
+        若直接发送 90*3 字节，固件可能不刷新；因此必须发送 180*3。
+
+        扩展策略（尽量兼容）：
+        - 若 protocol == physical：直接返回。
+        - 若 protocol 是 physical 的整数倍：按整段重复（tile）填满。
+          例如 physical=90, protocol=180，则把 90 颗颜色重复 2 次，避免出现“第二段为黑导致覆盖/变暗/不亮”等现象。
+        - 否则：前 physical 放颜色，剩余补黑。
+        """
+        phys = int(self.config.physical_led_count)
+        proto = int(self.config.protocol_led_count)
+
+        if phys <= 0:
+            return [(0, 0, 0)] * proto
+
+        base = list(colors[:phys])
+        if len(base) < phys:
+            base.extend([(0, 0, 0)] * (phys - len(base)))
+
+        if proto == phys:
+            return base
+
+        if proto % phys == 0:
+            times = proto // phys
+            return base * times
+
+        # fallback：补黑到协议长度
+        out = base[:]
+        if len(out) < proto:
+            out.extend([(0, 0, 0)] * (proto - len(out)))
+        return out[:proto]
+
+    def _colors_to_payload(self, colors: List[RGB]) -> bytes:
+        """把颜色列表序列化为协议 payload（长度恒为 protocol_led_count*3）。"""
+        expanded = self._expand_colors_to_protocol(colors)
+        payload = bytearray()
+        for r, g, b in expanded:
+            payload.extend([self._clamp(int(r)), self._clamp(int(g)), self._clamp(int(b))])
+        assert len(payload) == self.config.protocol_led_count * 3
+        return bytes(payload)
+
     def _build_solid_payload(self, color: RGB) -> bytes:
         r, g, b = (self._clamp(color[0]), self._clamp(color[1]), self._clamp(color[2]))
-        head = bytes([r, g, b]) * self.config.physical_led_count
-        tail = bytes([0, 0, 0]) * (self.config.protocol_led_count - self.config.physical_led_count)
-        payload = head + tail
-        assert len(payload) == self.config.protocol_led_count * 3
-        return payload
+        colors = [(r, g, b)] * self.config.physical_led_count
+        return self._colors_to_payload(colors)
 
     # ---------- 模式管理 ----------
     def stop_mode(self) -> None:
@@ -338,9 +381,6 @@ class AnsnakeController:
         """
         led_n = self.config.physical_led_count
         proto_n = self.config.protocol_led_count
-
-        # 预计算位置（让每颗灯的位置是 0..1）
-        pos = [i / max(1, (led_n - 1)) for i in range(led_n)]
 
         # 小工具：夹紧到 [0,1]
         def clamp01(x: float) -> float:
@@ -1719,3 +1759,385 @@ class AnsnakeController:
                 self._mode_stop_event.wait(refresh_sec)
 
         self._start_mode_thread(runner, name="mode_arctic_iceberg")
+
+    def mode_screen_ambilight(
+            self,
+            refresh_sec: float = 0.005,
+            monitor: int = 0,
+            span_monitors: Tuple[int, ...] = (),
+            source_monitor: int | None = None,
+            edge_width: int = 40,
+            sample_size: int = 12,
+            brightness: float = 1.0,
+            saturation_boost: float = 2.0,
+            smoothing: float = 0.3,
+            min_change_threshold: float = 0.03,
+            min_saturation: float = 0.3,
+            start_corner: str = "bottom-right",
+            direction: str = "ccw",
+    ) -> None:
+        """
+        屏幕追光：根据屏幕边缘颜色实时控制灯带，CPU 优化版。
+
+        Mechanism:
+            - 截取屏幕边缘区域并缩小采样。
+            - 将屏幕边缘分成与 LED 数量对应的区域。
+            - 提取每个区域的平均颜色并映射到 LED。
+            - 使用指数移动平均平滑颜色过渡。
+            - 颜色变化小于阈值时跳过更新以节省 CPU。
+
+        Args:
+            refresh_sec: 帧间隔（秒），建议 0.033~0.066（15~30 FPS）。
+            monitor: 监视器编号（0 为主显示器）。
+            span_monitors: 将多个显示器合成一个"外框矩形"来追光（例如两台 16:9 并排可视为 32:9）。
+                - 为空表示只用 monitor 指定的单个显示器。
+                - 例如：(2, 1) 表示把 monitor=2 和 monitor=1 的外接矩形合并后追光。
+            source_monitor: 取色来源显示器索引（用于"只在中间16:9播放，但灯条围着32:9外框"的场景）。
+                - None 表示取色范围与映射范围一致（默认，推荐）。
+                - 若设置为某个 monitor 索引：映射范围仍由 monitor/span_monitors 决定，但取色会从 source_monitor 的边缘按比例映射。
+            edge_width: 屏幕边缘采样宽度（像素），建议 30~50。
+            sample_size: 每个区域缩放后的采样尺寸（像素），建议 8~16。
+            brightness: 总亮度缩放（0~1），建议 0.8~1.0。
+            saturation_boost: 饱和度增强系数，建议 1.5~2.5。
+            smoothing: 颜色平滑系数（0~1），越大越平滑，建议 0.2~0.5。
+            min_change_threshold: 最小变化阈值（0~1），低于此值跳过更新。
+            min_saturation: 最小饱和度（0~1），低于此值的颜色会被强制提升饱和度，让颜色更鲜艳。
+            start_corner: LED 起始位置，选项: "bottom-left", "bottom-right", "top-right", "top-left"。
+            direction: 灯带方向： "cw"(顺时针) 或 "ccw"(逆时针)。你描述的"右下角起点逆时针"可用
+                start_corner="bottom-right", direction="ccw"。
+
+        Notes:
+            - 若 CPU 占用仍高：增大 refresh_sec 或减小 sample_size。
+            - 若颜色跳变太快：增大 smoothing。
+            - 若响应太慢：减小 smoothing 或 refresh_sec。
+            - 若颜色位置不对：调整 start_corner 参数。
+        """
+        try:
+            import mss
+            from PIL import Image
+            from screeninfo import get_monitors
+        except ImportError as e:
+            raise RuntimeError(
+                f"屏幕追光功能需要额外依赖: {e}。\n"
+                "请安装: pip install mss Pillow screeninfo"
+            )
+
+        led_n = self.config.physical_led_count
+
+        def clamp01(x: float) -> float:
+            return 0.0 if x < 0.0 else 1.0 if x > 1.0 else x
+
+        def clamp255(x: float) -> int:
+            if x < 0:
+                return 0
+            if x > 255:
+                return 255
+            return int(x)
+
+        def rgb_to_hsv(r: int, g: int, b: int) -> Tuple[float, float, float]:
+            """RGB (0-255) -> HSV (H:0-360, S:0-1, V:0-1)"""
+            r, g, b = r / 255.0, g / 255.0, b / 255.0
+            mx = max(r, g, b)
+            mn = min(r, g, b)
+            diff = mx - mn
+
+            if diff == 0:
+                h = 0
+            elif mx == r:
+                h = (60 * ((g - b) / diff) + 360) % 360
+            elif mx == g:
+                h = (60 * ((b - r) / diff) + 120) % 360
+            else:
+                h = (60 * ((r - g) / diff) + 240) % 360
+
+            s = 0 if mx == 0 else diff / mx
+            v = mx
+
+            return h, s, v
+
+        def hsv_to_rgb(h: float, s: float, v: float) -> Tuple[int, int, int]:
+            """HSV (H:0-360, S:0-1, V:0-1) -> RGB (0-255)"""
+            c = v * s
+            x = c * (1 - abs((h / 60) % 2 - 1))
+            m = v - c
+
+            if 0 <= h < 60:
+                r, g, b = c, x, 0
+            elif 60 <= h < 120:
+                r, g, b = x, c, 0
+            elif 120 <= h < 180:
+                r, g, b = 0, c, x
+            elif 180 <= h < 240:
+                r, g, b = 0, x, c
+            elif 240 <= h < 300:
+                r, g, b = x, 0, c
+            else:
+                r, g, b = c, 0, x
+
+            return (
+                clamp255((r + m) * 255),
+                clamp255((g + m) * 255),
+                clamp255((b + m) * 255),
+            )
+
+        def enhance_color(r: int, g: int, b: int) -> Tuple[int, int, int]:
+            """增强颜色饱和度，并确保最小饱和度"""
+            h, s, v = rgb_to_hsv(r, g, b)
+            # 1) 先乘以增强系数
+            s = s * saturation_boost
+            # 2) 如果饱和度低于阈值且亮度足够，强制提升（避免颜色太淡）
+            if s < min_saturation and v > 0.1:
+                s = min_saturation
+            s = clamp01(s)
+            return hsv_to_rgb(h, s, v)
+
+        def color_distance(c1: Tuple[float, float, float], c2: Tuple[float, float, float]) -> float:
+            """计算两个颜色的欧氏距离（归一化到 0-1）"""
+            dr = (c1[0] - c2[0]) / 255.0
+            dg = (c1[1] - c2[1]) / 255.0
+            db = (c1[2] - c2[2]) / 255.0
+            return math.sqrt(dr * dr + dg * dg + db * db) / math.sqrt(3)
+
+        def runner():
+            # 获取监视器信息
+            try:
+                monitors = get_monitors()
+                if span_monitors:
+                    idxs = list(span_monitors)
+                    valid = [i for i in idxs if isinstance(i, int) and 0 <= i < len(monitors)]
+                    if not valid:
+                        print(f"[Ambilight] 警告: span_monitors={span_monitors} 无有效索引，回退到 monitor={monitor}")
+                        mon = monitors[monitor] if 0 <= monitor < len(monitors) else monitors[0]
+                        span_box = None
+                    else:
+                        # 合并外接矩形
+                        left = min(monitors[i].x for i in valid)
+                        top = min(monitors[i].y for i in valid)
+                        right = max(monitors[i].x + monitors[i].width for i in valid)
+                        bottom = max(monitors[i].y + monitors[i].height for i in valid)
+                        span_box = {"left": left, "top": top, "width": right - left, "height": bottom - top}
+                        mon = None
+                else:
+                    span_box = None
+                    if monitor >= len(monitors):
+                        print(f"[Ambilight] 警告: 监视器 {monitor} 不存在，使用主显示器")
+                        mon = monitors[0]
+                    else:
+                        mon = monitors[monitor]
+            except Exception as e:
+                print(f"[Ambilight] 警告: 无法获取监视器信息: {e}，使用全屏")
+                mon = None
+                span_box = None
+
+            with mss.mss() as sct:
+                # 映射范围（灯条围起来的外框）：map_screen
+                if span_box is not None:
+                    map_screen = span_box
+                elif mon is None:
+                    map_screen = sct.monitors[monitor + 1]  # mss 的监视器从 1 开始
+                else:
+                    map_screen = {"left": mon.x, "top": mon.y, "width": mon.width, "height": mon.height}
+
+                map_w = int(map_screen["width"])
+                map_h = int(map_screen["height"])
+                map_x = int(map_screen.get("left", 0))
+                map_y = int(map_screen.get("top", 0))
+
+                # 取色范围：sample_screen（默认与映射一致；可单独指定 source_monitor）
+                sample_screen = map_screen
+                if source_monitor is not None:
+                    try:
+                        if 0 <= int(source_monitor) < len(monitors):
+                            sm = monitors[int(source_monitor)]
+                            sample_screen = {"left": sm.x, "top": sm.y, "width": sm.width, "height": sm.height}
+                        else:
+                            print(f"[Ambilight] 警告: source_monitor={source_monitor} 越界，忽略")
+                    except Exception as _:
+                        print(f"[Ambilight] 警告: source_monitor={source_monitor} 无法解析，忽略")
+
+                samp_w = int(sample_screen["width"])
+                samp_h = int(sample_screen["height"])
+                samp_x = int(sample_screen.get("left", 0))
+                samp_y = int(sample_screen.get("top", 0))
+
+                print(f"[Ambilight] map: {map_w}x{map_h} @ ({map_x},{map_y})")
+                if source_monitor is None:
+                    print(f"[Ambilight] sample: (same as map)")
+                else:
+                    print(f"[Ambilight] sample: {samp_w}x{samp_h} @ ({samp_x},{samp_y}) (source_monitor={source_monitor})")
+                print(f"[Ambilight] LED: {led_n}, FPS: {1.0/refresh_sec:.1f}")
+                print(f"[Ambilight] start_corner: {start_corner}, direction: {direction}")
+                if span_monitors:
+                    print(f"[Ambilight] span_monitors: {span_monitors}")
+
+                # --- 关键：按周长比例分配 LED（适配 32:9 这种超宽外框） ---
+                # 用一个统一的“沿外框周长的参数 s”来为每个 LED 生成采样区域，
+                # 这样 top/bottom 会自动分到更多 LED（因为更长），左右侧更少（因为更短）。
+
+                edge_thick_map = int(max(1, min(edge_width, map_w, map_h)))
+                edge_thick_samp = int(max(1, min(edge_width, samp_w, samp_h)))
+
+                perimeter = float(2 * (map_w + map_h))
+                step = perimeter / float(max(1, led_n))  # 每个 LED 对应的周长步长（像素单位）
+
+                # 每个 start_corner + direction 对应的“遍历边顺序 + 每条边的方向”
+                # 方向含义：
+                # - top/bottom: "lr"(left->right) / "rl"(right->left)
+                # - left/right: "tb"(top->bottom) / "bt"(bottom->top)
+                seq_map = {
+                    ("top-left", "cw"):    [("top", "lr"), ("right", "tb"), ("bottom", "rl"), ("left", "bt")],
+                    ("top-right", "cw"):   [("right", "tb"), ("bottom", "rl"), ("left", "bt"), ("top", "lr")],
+                    ("bottom-right", "cw"):[("bottom", "rl"), ("left", "bt"), ("top", "lr"), ("right", "tb")],
+                    ("bottom-left", "cw"): [("left", "bt"), ("top", "lr"), ("right", "tb"), ("bottom", "rl")],
+
+                    ("top-left", "ccw"):   [("left", "tb"), ("bottom", "lr"), ("right", "bt"), ("top", "rl")],
+                    ("top-right", "ccw"):  [("top", "rl"), ("left", "tb"), ("bottom", "lr"), ("right", "bt")],
+                    ("bottom-right", "ccw"):[("right", "bt"), ("top", "rl"), ("left", "tb"), ("bottom", "lr")],
+                    ("bottom-left", "ccw"):[("bottom", "lr"), ("right", "bt"), ("top", "rl"), ("left", "tb")],
+                }
+
+                dir_norm = str(direction).strip().lower()
+                if dir_norm not in ("cw", "ccw"):
+                    print(f"[Ambilight] 警告: 未知 direction='{direction}'，使用 ccw")
+                    dir_norm = "ccw"
+
+                key = (str(start_corner).strip().lower(), dir_norm)
+                if key not in seq_map:
+                    print(f"[Ambilight] 警告: 未知 start_corner='{start_corner}'，使用 bottom-right")
+                    key = ("bottom-right", dir_norm)
+
+                seq = seq_map[key]
+
+                def seg_len_map(side: str) -> int:
+                    return map_w if side in ("top", "bottom") else map_h
+
+                def seg_len_samp(side: str) -> int:
+                    return samp_w if side in ("top", "bottom") else samp_h
+
+                def scale_span(rem: float, side: str) -> float:
+                    """
+                    将映射外框上的 rem（以 map 的边长为单位）按比例映射到 sample 外框的 rem。
+                    用于“只在中间16:9取色，但灯条围着32:9外框”的场景。
+                    """
+                    Lm = float(seg_len_map(side))
+                    Ls = float(seg_len_samp(side))
+                    if Lm <= 1e-6:
+                        return 0.0
+                    t = rem / Lm
+                    if t < 0:
+                        t = 0.0
+                    if t > 1:
+                        t = 1.0
+                    return t * Ls
+
+                # 生成 led_n 个采样区域（最终用于 grab 的是 sample 坐标）
+                regions = []
+                for i in range(led_n):
+                    s = (i + 0.5) * step  # 取中心点
+                    # 将 s 映射到 seq 中的某条边
+                    rem = s
+                    side = seq[0][0]
+                    sdir = seq[0][1]
+                    for (sd, sd_dir) in seq:
+                        L = float(seg_len_map(sd))
+                        if rem < L:
+                            side, sdir = sd, sd_dir
+                            break
+                        rem -= L
+
+                    # rem 是该边内的偏移（0..L），先缩放到取色矩形
+                    rem_s = scale_span(rem, side)
+
+                    if side in ("top", "bottom"):
+                        cx = samp_x + (rem_s if sdir == "lr" else (samp_w - rem_s))
+                        w = int(max(1, min(samp_w, step * (samp_w / max(1.0, float(map_w))))))
+                        left = int(cx - w / 2)
+                        if left < samp_x:
+                            left = samp_x
+                        if left + w > samp_x + samp_w:
+                            left = samp_x + samp_w - w
+                        top = samp_y if side == "top" else (samp_y + samp_h - edge_thick_samp)
+                        regions.append({"left": left, "top": int(top), "width": int(w), "height": int(edge_thick_samp)})
+                    else:
+                        cy = samp_y + (rem_s if sdir == "tb" else (samp_h - rem_s))
+                        h = int(max(1, min(samp_h, step * (samp_h / max(1.0, float(map_h))))))
+                        top = int(cy - h / 2)
+                        if top < samp_y:
+                            top = samp_y
+                        if top + h > samp_y + samp_h:
+                            top = samp_y + samp_h - h
+                        left = samp_x if side == "left" else (samp_x + samp_w - edge_thick_samp)
+                        regions.append({"left": int(left), "top": top, "width": int(edge_thick_samp), "height": int(h)})
+
+                # 初始化颜色缓冲（用于平滑）
+                prev_colors = [(0.0, 0.0, 0.0) for _ in range(led_n)]
+
+                while not self._mode_stop_event.is_set():
+                    try:
+                        colors: List[Tuple[float, float, float]] = []
+                        max_color_change = 0.0
+
+                        # 采样每个区域
+                        for i, region in enumerate(regions):
+                            if i >= led_n:
+                                break
+
+                            # 截图并缩小
+                            img = sct.grab(region)
+                            pil_img = Image.frombytes("RGB", img.size, img.bgra, "raw", "BGRX")
+                            pil_img = pil_img.resize((sample_size, sample_size), Image.Resampling.BILINEAR)
+
+                            # 计算平均颜色
+                            pixels = list(pil_img.getdata())
+                            r_sum = sum(p[0] for p in pixels)
+                            g_sum = sum(p[1] for p in pixels)
+                            b_sum = sum(p[2] for p in pixels)
+                            count = len(pixels)
+
+                            r_avg = r_sum / count
+                            g_avg = g_sum / count
+                            b_avg = b_sum / count
+
+                            # 增强饱和度
+                            r_enh, g_enh, b_enh = enhance_color(int(r_avg), int(g_avg), int(b_avg))
+
+                            # 应用平滑（指数移动平均）
+                            alpha = 1.0 - smoothing
+                            r_smooth = alpha * r_enh + smoothing * prev_colors[i][0]
+                            g_smooth = alpha * g_enh + smoothing * prev_colors[i][1]
+                            b_smooth = alpha * b_enh + smoothing * prev_colors[i][2]
+
+                            # 计算颜色变化
+                            change = color_distance((r_smooth, g_smooth, b_smooth), prev_colors[i])
+                            max_color_change = max(max_color_change, change)
+
+                            prev_colors[i] = (r_smooth, g_smooth, b_smooth)
+                            colors.append((r_smooth, g_smooth, b_smooth))
+
+                        # 如果颜色变化太小，跳过本次更新（节省带宽）
+                        if max_color_change < min_change_threshold:
+                            self._mode_stop_event.wait(refresh_sec)
+                            continue
+
+                        # 构建 payload（注意：协议长度可能大于物理灯珠数，例如 180 vs 90）
+                        phys_colors: List[RGB] = []
+                        for i in range(led_n):
+                            if i < len(colors):
+                                r, g, b = colors[i]
+                                phys_colors.append((
+                                    clamp255(r * brightness),
+                                    clamp255(g * brightness),
+                                    clamp255(b * brightness),
+                                ))
+                            else:
+                                phys_colors.append((0, 0, 0))
+
+                        payload = self._colors_to_payload(phys_colors)
+                        self._write_checked(payload)
+
+                    except Exception as e:
+                        print(f"[Ambilight] 错误: {e}")
+
+                    self._mode_stop_event.wait(refresh_sec)
+
+        self._start_mode_thread(runner, name="mode_screen_ambilight")

@@ -303,6 +303,30 @@
     </div>
   </div>
 
+  <!-- 1) 设备配置 -->
+  <div class="card">
+    <h3>设备配置</h3>
+    <div class="row">
+      <div class="label">串口</div>
+      <select id="portSelect">
+        <option value="">自动扫描</option>
+      </select>
+    </div>
+    <div class="row">
+      <div class="label">物理灯珠数</div>
+      <input type="number" id="physicalLedCount" min="1" max="1000" value="90"/>
+    </div>
+    <div class="row">
+      <div class="label">协议灯珠数</div>
+      <input type="number" id="protocolLedCount" min="1" max="1000" value="180"/>
+    </div>
+    <div class="hint">协议灯珠数通常为 180（设备固件要求）</div>
+    <div class="row" style="margin-top:16px;">
+      <button id="applyConfigBtn">应用配置</button>
+      <span id="configResult" class="mono" style="margin-left:12px;"></span>
+    </div>
+  </div>
+
   <!-- 2) 模式选择 -->
   <div class="card">
     <h3>模式</h3>
@@ -349,6 +373,13 @@
   const paramsArea = document.getElementById("paramsArea");
   const applyBtnSticky = document.getElementById("applyBtnSticky");
   const applyResultSticky = document.getElementById("applyResultSticky");
+  
+  // 配置相关
+  const portSelect = document.getElementById("portSelect");
+  const physicalLedCount = document.getElementById("physicalLedCount");
+  const protocolLedCount = document.getElementById("protocolLedCount");
+  const applyConfigBtn = document.getElementById("applyConfigBtn");
+  const configResult = document.getElementById("configResult");
 
   let currentSchema = null;
 
@@ -635,7 +666,76 @@
 
   applyBtnSticky.addEventListener("click", applyCurrentMode);
 
+  // ---- 配置相关 ----
+  async function loadPorts() {
+    const data = await apiGet("/api/ports");
+    if (!data.ok) return;
+    
+    portSelect.innerHTML = '<option value="">自动扫描</option>';
+    data.ports.forEach(p => {
+      const opt = document.createElement("option");
+      opt.value = p.device;
+      opt.textContent = `${p.device} - ${p.description}`;
+      portSelect.appendChild(opt);
+    });
+  }
+
+  async function loadConfig() {
+    const data = await apiGet("/api/config");
+    if (!data.ok) return;
+    
+    const cfg = data.config;
+    physicalLedCount.value = cfg.physical_led_count || 90;
+    protocolLedCount.value = cfg.protocol_led_count || 180;
+    
+    // 设置串口选择
+    if (cfg.port) {
+      portSelect.value = cfg.port;
+    } else {
+      portSelect.value = "";
+    }
+  }
+
+  async function applyConfig() {
+    const port = portSelect.value || null;
+    const physical = parseInt(physicalLedCount.value, 10);
+    const protocol = parseInt(protocolLedCount.value, 10);
+    
+    if (isNaN(physical) || physical <= 0) {
+      configResult.textContent = "错误: 物理灯珠数必须大于 0";
+      return;
+    }
+    if (isNaN(protocol) || protocol <= 0) {
+      configResult.textContent = "错误: 协议灯珠数必须大于 0";
+      return;
+    }
+    if (physical > protocol) {
+      configResult.textContent = "错误: 物理灯珠数不能大于协议灯珠数";
+      return;
+    }
+    
+    configResult.textContent = "正在应用...";
+    const res = await apiPost("/api/config", {
+      port: port,
+      physical_led_count: physical,
+      protocol_led_count: protocol,
+    });
+    
+    if (res.ok) {
+      configResult.textContent = "✓ " + (res.message || "配置已更新");
+      // 更新电源状态
+      powerSwitch.checked = false;
+      powerText.textContent = "OFF";
+    } else {
+      configResult.textContent = "✗ " + (res.error || "配置失败");
+    }
+  }
+
+  applyConfigBtn.addEventListener("click", applyConfig);
+
   (async function boot() {
+    await loadPorts();
+    await loadConfig();
     await loadModes();
     await loadStatus();
   })();
